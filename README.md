@@ -11,6 +11,10 @@ Greenlight began as a fork of Xbox XBE Recomp, which was originally made for por
 
 A game repository carries Greenlight as `sdk/`, as a squashed git subtree, so a clone of the game builds with nothing more to fetch. See [docs/maintaining.md](docs/maintaining.md) for taking updates and sending fixes back.
 
+## Checks
+
+`tools/gates_sdk.sh` runs every check of the SDK: the in-game menu, the settings list, the shader code, the Vulkan renderer's reuse, the audio mix and more, none needing a game or game data. Games run it as `sdk/tools/gates_sdk.sh`. See the Checks section of [docs/maintaining.md](docs/maintaining.md).
+
 ## Installation
 
 - Put this repository in your game repository as `sdk/`, as a squashed subtree (see [docs/maintaining.md](docs/maintaining.md)).
