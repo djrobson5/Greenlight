@@ -607,7 +607,10 @@ void Pace() {
     auto period = std::chrono::nanoseconds(1000000000ull / cap);
     next += period;
     if (next < now - period) next = now;
-    std::this_thread::sleep_until(next);
+    // macOS wakes a sleeping thread up to about 3.4 ms late, which the next frame then makes up, so a third of frames came
+    // over 1 ms off. Sleep most of the way and wait out the rest.
+    std::this_thread::sleep_until(next - std::chrono::milliseconds(3));
+    while (clock::now() < next) {}
 }
 
 }  // namespace app
