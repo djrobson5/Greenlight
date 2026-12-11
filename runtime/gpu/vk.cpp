@@ -398,7 +398,7 @@ private:
     uint64_t rec_ = 0;  // command buffers begun: counts frames, and ring and pool resets
     uint64_t gen_ = 0;  // counts what was recorded besides the draws' own commands
     // every command that is not a draw's own (barrier, rendering begun or ended, clear, copy, upload, pass, menu) calls this
-    // (tools/check_vk_reuse.sh checks that each function of this file that records one does)
+    // (tools/checks/check_vk_reuse.sh checks that each function of this file that records one does)
     void Recorded() {
         gen_++;
         bound_.Forget();
