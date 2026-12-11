@@ -355,6 +355,7 @@ void UpdateViewportConstants() {
 }
 
 void SetComplex(uint32_t rs, uint32_t v) {
+    if (rs >= gpu::kRsMax) return;  // a state this XDK lacks (gpu::kRsAbsent) has no slot
     g_state.rs[rs] = v;
     W32(kRenderState + rs * 4, v);
 }

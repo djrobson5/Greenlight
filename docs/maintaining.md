@@ -38,3 +38,11 @@ the other games take the update.
 Nothing game-specific belongs in Greenlight. A game describes itself through `app::kGame` (`GameInfo`), its config
 (`config/game.toml`), its hooks in `src/game`, and the features it declares (`GameInfo::features`). Differences
 between XDK builds live in `xdk/<build>/layout.toml`.
+
+## A new XDK build
+
+A game's config names its XDK build with `[xbe] xdk = <build>`, which includes `xdk/<build>/layout.toml`. The layout
+holds the library data offsets the runtime reads, and the render state indices of the build (`RS_*`, which
+`runtime/gpu/state.h` takes as `kRs*`); a state the build lacks is `-1`. After changing a layout, run
+`tools/render_states.py`: it rewrites `runtime/gpu/render_states_<build>.h`, the copy SDK code built without a game
+uses (`-DGREENLIGHT_STATE_XDK=<build>`, 4432 if none is named), and `--check` fails if one differs from its layout.
