@@ -1322,6 +1322,8 @@ void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const u
                     if (z < -s.zscale * 1e-6f || z > s.zscale * (1 + 1e-6f)) continue;
                     z = std::clamp(z, 0.0f, s.zscale);
                     float iw = b0 * p0.iw + b1 * p1.iw + b2 * p2.iw;
+                    // D3DZB_USEW: the depth buffer holds w, which the title's projection scales to the buffer's range
+                    if (s.rs[kRsZEnable] == 2 && program && iw > 0) z = std::clamp(1 / iw, 0.0f, s.zscale);
                     Vec attr[kAttrs];
                     for (int a = 0; a < kAttrs; a++)
                         for (int j = 0; j < 4; j++) attr[a][j] = (b0 * p0.attr[a][j] + b1 * p1.attr[a][j] + b2 * p2.attr[a][j]) / iw;
