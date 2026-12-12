@@ -223,6 +223,18 @@ int main() {
     }
     {
         Rig rig;
+        Env e = rig.MakeEnv();
+        e.achievements_credit = "List by someone.";
+        Menu m(e);
+        m.Open(0, Source::Key);
+        ToPage(m, 3, 0);
+        m.Press(Button::Down, Source::Key, 0);
+        Check(m.Info().help == "Do the second thing.\nList by someone.", "a credit line goes under the achievement's description");
+        ToPage(m, 0, 0);
+        Check(m.Info().help.find("List by someone.") == std::string::npos, "and only on the achievements page");
+    }
+    {
+        Rig rig;
         rig.keyboard = false;
         rig.achievements = false;
         Menu m(rig.MakeEnv());

@@ -64,6 +64,7 @@ struct Env {
     std::function<bool()> keyboard_on;                      // [keyboard] enabled: the key list is there only then
     std::function<bool()> sounds_on;                        // [audio] menu_sounds; asked after a change, so turning it off is silent
     std::function<std::vector<AchRow>()> achievements;      // the Achievements page (none: no page)
+    std::string achievements_credit;                        // GameInfo::achievements_credit: under the description on that page
     std::function<keys::Map()> keys_now;                    // keys::Current
     std::function<std::string(uint32_t)> default_keys;      // DefaultKeys: an action's keys as the settings file has them by default
     std::function<void(const keys::Map&, const keys::Outcome&)> keys_apply;  // make these the keys (keys::Apply with the touched actions) and log

@@ -405,6 +405,9 @@ struct GameInfo {
     bool (*start_with_a_now)() = nullptr;
     // achievements: every one the game has, in the order the lists show them (empty: none)
     std::vector<ach::Def> achievements;
+    // a line under each achievement's description on the in-game menu's Achievements page (null: none), such as who made the
+    // list. Never in the corner note.
+    const char* achievements_credit = nullptr;
     // the game's id in RecompLauncher's catalogue, for Recomp Achievements (null: not connected); the version is `version` after its last space
     const char* recomp_achievements_id = nullptr;
     // Discord status: the game's Discord application id (its name is what Discord shows as the game), and what the

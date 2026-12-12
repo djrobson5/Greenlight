@@ -131,6 +131,7 @@ menu::Menu& Model() {
             for (const ach::Entry& a : ach::Entries()) rows.push_back({a.title, a.desc, a.earned, a.when, a.id, a.points});
             return rows;
         };
+        if (kGame.achievements_credit) e.achievements_credit = kGame.achievements_credit;
         e.keys_now = [] { return keys::Current(); };
         e.default_keys = [](uint32_t a) { return DefaultKeys(a); };
         e.keys_apply = ApplyKeys;

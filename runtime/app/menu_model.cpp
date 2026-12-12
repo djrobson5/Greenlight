@@ -740,6 +740,7 @@ Panel Menu::Info() const {
     p.label = r.label;
     p.help = r.help;
     if (page_ == 3) {
+        if (!env_.achievements_credit.empty()) p.help += (p.help.empty() ? "" : "\n") + env_.achievements_credit;
         int earned = 0;
         for (const AchRow& a : ach_) earned += a.earned;
         p.kicker = std::to_string(earned) + " OF " + std::to_string(ach_.size()) + " EARNED";
