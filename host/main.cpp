@@ -472,6 +472,10 @@ void Fail(int code, const std::wstring& message) {
 
 void* Window() { return g_window; }
 void* MetalLayer() { return g_metal_layer; }
+void KeepScreenHeadroom() {
+    const char* env = std::getenv("XBE_SCREEN_HEADROOM");  // 0 leaves the layer alone, to compare
+    host::LayerKeepHeadroom(g_metal_layer, env && *env ? std::atof(env) : 1.2);
+}
 std::atomic<uint32_t> g_pixel_height{0};
 std::atomic<uint32_t> g_pixel_width{0};
 std::atomic<uint64_t> g_full_screen_size{0};
