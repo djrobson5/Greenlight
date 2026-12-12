@@ -313,6 +313,7 @@ void Supervise();
 #endif
 void* MetalLayer();  // not Windows: the window's CAMetalLayer, null when the window has none (the renderer draws into it)
 extern std::atomic<uint32_t> g_pixel_height;  // not Windows: the window's height in the screen's own pixels, for the render scale
+extern std::atomic<uint32_t> g_pixel_width;   // not Windows: its width, for the Native render resolution
 // not Windows: the window's size in pixels while it is full screen (width << 32 | height), else 0. Output is then the screen's shape, as
 // [display] width and height don't switch modes there.
 extern std::atomic<uint64_t> g_full_screen_size;
