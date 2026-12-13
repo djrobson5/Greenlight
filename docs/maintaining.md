@@ -61,7 +61,8 @@ of the game or of Greenlight left behind, else cloned at the tags `cmake/XbeReco
 checks build goes under `build/sdk-checks` of the game or of Greenlight, never inside `sdk/` (`GREENLIGHT_CHECKS_OUT` moves it).
 
 - **surround**: the 5.1 pan gains and the choice of speaker mode, the master volume (`audio/volume.h`: 100% as it was, plain gain below,
-  a soft limiter above), and on a Mac "Spatial headphones" through the system's mixer.
+  a soft limiter above), the sound groups' gains (`audio/sound_groups.h`: a game's own groups, left alone while they are 1, a change in
+  a straight line over one block), and on a Mac "Spatial headphones" through the system's mixer.
 - **vk reuse**: the Vulkan renderer's reuse of the draw before, over made up draws, and that every function of `vk.cpp` that records a
   command says so.
 - **mips**, **ao shaders**, **shadow shaders**: the generated mip chains, and the occlusion and soft shadow shaders compiled to SPIR-V and
@@ -75,6 +76,9 @@ checks build goes under `build/sdk-checks` of the game or of Greenlight, never i
   game, `tools/checks/fixture/game_info.cpp`. It is shaped like a real game's declaration (a setting of its own, the host's feature settings,
   the checked ones, achievements, a picture), and the checks' counts come from it. A change to the SDK's settings or menu that is meant to
   change them changes the checks; a game's own `GameInfo` is the game's to check: it stores its `--describe-settings` output and compares.
+  A game's own option (`GameInfo::options`) may carry a slider `step`, be listed right `after` another setting (`audio.volume`), and be
+  `menu_only` (in the menu and the settings file, left out of `--describe-settings`, so no launcher lists it): the menu model check has the
+  step, the settings filter check the order.
 - **render states**: `tools/render_states.py --check`, the generated headers against the XDK layouts.
 
 Mips, shadow shaders, pixel flags, vk reuse and split compile `gpu/state.h` with no game, so they run once for each XDK that has render state numbers
