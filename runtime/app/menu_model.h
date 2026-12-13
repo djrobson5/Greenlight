@@ -55,6 +55,20 @@ struct AchRow {
     std::string when;  // when it was earned, as the list shows it
     std::string id;    // the achievement's id: its picture is <id>.png
     uint32_t points = 0;  // what it is worth (0: the game gives none)
+    uint64_t count = 0;   // the counter towards it as it stands, and what it counts to (0: none); shown capped at the target, and only until it is earned
+    uint32_t target = 0;
+};
+
+// a button row: it runs something when chosen and changes no setting. `after` is the "section.key" of the (listed) setting it sits right under, on that
+// setting's page; with no such setting on the menu there is no row. run's answer is a line for the menu's note, empty for none; bad marks it as a
+// refusal. Not in the settings file, --describe-settings or any launcher: it is the menu's alone.
+struct ActionResult {
+    std::string note;
+    bool bad = false;
+};
+struct ActionRow {
+    std::string after, label, help;
+    std::function<ActionResult()> run;
 };
 
 // Everything the model needs from outside. Left null, a function does nothing (and a list is empty).
@@ -69,9 +83,10 @@ struct Env {
     std::function<std::string(uint32_t)> default_keys;      // DefaultKeys: an action's keys as the settings file has them by default
     std::function<void(const keys::Map&, const keys::Outcome&)> keys_apply;  // make these the keys (keys::Apply with the touched actions) and log
     std::function<void(const cfg::Desc&)> setting_changed;  // the menu changed this setting (the value is already set)
+    std::vector<ActionRow> actions;                         // button rows (none: none)
 };
 
-enum class RowKind : uint8_t { Bool, Slider, Choice, Link, Achievement };
+enum class RowKind : uint8_t { Bool, Slider, Choice, Link, Achievement, Action };
 enum class Dialog : uint8_t { None, Quit, Reset };
 
 // one row as the painter shows it, made from the settings' values as they are now
@@ -86,6 +101,7 @@ struct Row {
     bool earned = false;            // Achievement
     std::string id;                 // Achievement: its id (for its picture)
     uint32_t points = 0;            // Achievement
+    std::string progress;           // Achievement: "82 / 100" for one with a counter, not yet earned; else empty
     const cfg::Desc* desc = nullptr;  // the setting (valid until the next Refresh)
 };
 
@@ -192,6 +208,7 @@ private:
         RowKind kind;
         size_t desc = 0;   // index in list_ (Bool, Slider, Choice)
         size_t ach = 0;    // index in ach_ (Achievement)
+        size_t act = 0;    // index in env_.actions (Action)
     };
     struct Cap {
         bool on = false;
@@ -213,7 +230,7 @@ private:
     bool TakeDirty() { bool d = dirty_; dirty_ = false; return d; }
     int Slots(int row) const;
     Result Change(int dir);
-    Result Activate();
+    Result Activate(double now);
     Result SetFraction(int item, float f);
     Result GoPage(int delta);
     Result GoPageId(int id);

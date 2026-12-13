@@ -128,10 +128,20 @@ menu::Menu& Model() {
         e.sounds_on = [] { return Get().menu_sounds; };
         e.achievements = [] {
             std::vector<menu::AchRow> rows;
-            for (const ach::Entry& a : ach::Entries()) rows.push_back({a.title, a.desc, a.earned, a.when, a.id, a.points});
+            for (const ach::Entry& a : ach::Entries()) rows.push_back({a.title, a.desc, a.earned, a.when, a.id, a.points, a.count, a.target});
             return rows;
         };
         if (kGame.achievements_credit) e.achievements_credit = kGame.achievements_credit;
+        // the Game page's "Show a test note", right under Achievement notes (the setting is listed only for a game with achievements)
+        e.actions.push_back({"achievements.notify", "Show a test note",
+                             "Shows a note like the one an earned achievement gets, in the corner of the screen, to check that it shows (in a window or "
+                             "full screen). Nothing is earned, saved or sent.",
+                             [] {
+                                 const bool on = ach::TestNote();
+                                 return menu::ActionResult{on ? "A test note is showing in the corner of the screen."
+                                                              : "Shown, but Achievement notes is off: real ones will not show until it is on.",
+                                                           !on};
+                             }});
         e.keys_now = [] { return keys::Current(); };
         e.default_keys = [](uint32_t a) { return DefaultKeys(a); };
         e.keys_apply = ApplyKeys;
