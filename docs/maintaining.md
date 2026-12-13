@@ -60,11 +60,14 @@ checks, and toml++ and Dear ImGui for the menu checks. Those two are taken from 
 of the game or of Greenlight left behind, else cloned at the tags `cmake/XbeRecomp.cmake` names (the first time needs the network). What the
 checks build goes under `build/sdk-checks` of the game or of Greenlight, never inside `sdk/` (`GREENLIGHT_CHECKS_OUT` moves it).
 
-- **surround**: the 5.1 pan gains and the choice of speaker mode, and on a Mac "Spatial headphones" through the system's mixer.
+- **surround**: the 5.1 pan gains and the choice of speaker mode, the master volume (`audio/volume.h`: 100% as it was, plain gain below,
+  a soft limiter above), and on a Mac "Spatial headphones" through the system's mixer.
 - **vk reuse**: the Vulkan renderer's reuse of the draw before, over made up draws, and that every function of `vk.cpp` that records a
   command says so.
 - **mips**, **ao shaders**, **shadow shaders**: the generated mip chains, and the occlusion and soft shadow shaders compiled to SPIR-V and
   validated.
+- **pixel flags**: the pixel shader a texture flag changes (`kTexWide`, the glow chain's wide taps; `kTexSharp`; `kTexSmooth`): each puts its
+  own tap function in the source, each has its own pixel key (the Vulkan renderer's shader cache is keyed by it), and each compiles to SPIR-V.
 - **key edit**, **xbe icon**: the rules for changing a key from the menu, and the XBE's dashboard icon decoded from small files made by the
   check.
 - **split**: a vertex program's per vertex and per pixel parts, and that `VertexProgramHlsl` still writes what it did (below).
@@ -74,7 +77,7 @@ checks build goes under `build/sdk-checks` of the game or of Greenlight, never i
   change them changes the checks; a game's own `GameInfo` is the game's to check: it stores its `--describe-settings` output and compares.
 - **render states**: `tools/render_states.py --check`, the generated headers against the XDK layouts.
 
-Mips, shadow shaders, vk reuse and split compile `gpu/state.h` with no game, so they run once for each XDK that has render state numbers
+Mips, shadow shaders, pixel flags, vk reuse and split compile `gpu/state.h` with no game, so they run once for each XDK that has render state numbers
 (4432 and 5455, as `<check> (XDK <build>)`); `GREENLIGHT_STATE_XDK=<build>` does the same for one script by hand.
 
 ### The vertex program HLSL
