@@ -221,6 +221,12 @@ int main(int argc, char** argv) {
         const guide::Doc empty = guide::Parse("");
         Check(empty.parts.empty() && empty.headings.empty() && empty.toc.empty() && empty.Credit().empty(), "an empty file has no parts, no headings, no contents");
         Check(guide::Parse("\n\n   \n\t\n").parts.empty() && guide::Parse("---\ntitle: T\n---\n").parts.empty() && guide::Parse("# Heading only\n").parts.empty(), "a file of blanks, of front matter alone, of a heading alone: no parts");
+        // a closing run of # is dropped only after a space (CommonMark): "C#" is a name
+        const guide::Doc hashes = guide::Parse("# C#\n\nOne.\n\n## Title ##\n\nTwo.\n\n### Learning C# ###\n\nThree.\n\n## Sharp#\n\nFour.\n\n## A #b #\n\nFive.\n");
+        Check(hashes.headings.size() == 5 && hashes.headings[0].title == "C#" && hashes.headings[1].title == "Title" && hashes.headings[2].title == "Learning C#" && hashes.headings[3].title == "Sharp#" &&
+                  hashes.headings[4].title == "A #b",
+              "a heading's closing run of # is cut only after a space: '# C#' keeps its #, '## Title ##' loses its run, 'Learning C# ###' keeps the C#, '## A #b #' keeps #b");
+        Check(guide::Parse("# #\n\nNo heading here.\n").headings.empty(), "a line of # and nothing else is not a heading");
         const guide::Doc plain = guide::Parse("No headings at all.\n\nJust two paragraphs.");
         Check(plain.headings.empty() && plain.parts.size() == 1 && plain.parts[0].blocks.size() == 2 && plain.toc.size() == 1 && plain.Crumb(0) == "INTRODUCTION", "text with no headings is one part");
         const guide::Doc utf = guide::Parse("# Caf\xC3\xA9 \xE6\xBC\xA2\n\nText with \xE6\xBC\xA2 and \xF0\x9F\x98\x80 and a broken byte \xC3 here.\n");
@@ -255,15 +261,23 @@ int main(int argc, char** argv) {
     {
         const fs::path data = work / "data", exe = work / "app" / "MacOS", res = work / "app" / "Resources";
         const std::vector<fs::path> c = guide::Candidates(data, exe);
+#ifdef __APPLE__
         Check(c.size() == 3 && c[0] == data / "guide" / "guide.md" && c[1] == exe / "guide" / "guide.md" && c[2] == res / "guide" / "guide.md",
               "the places to look: the data folder's guide folder (the player's own), the folder beside the executable, the app's Resources");
+        const fs::path bundled = res;
+#else
+        Check(c.size() == 2 && c[0] == data / "guide" / "guide.md" && c[1] == exe / "guide" / "guide.md",
+              "the places to look: the data folder's guide folder (the player's own), the folder beside the executable; no Resources folder off the program's parent");
+        const fs::path bundled = exe;
+#endif
         Check(guide::LoadFirst(c) == nullptr && guide::Load(data / "guide" / "guide.md") == nullptr, "no guide anywhere: none");
-        Check(guide::WriteText(res / "guide" / "guide.md", "# Bundled\n\nThe game's own.\n") && guide::LoadFirst(c) && guide::LoadFirst(c)->parts[0].title == "Bundled", "only the bundled copy: it is the guide");
+        Check(guide::WriteText(bundled / "guide" / "guide.md", "# Bundled\n\nThe game's own.\n") && guide::LoadFirst(c) && guide::LoadFirst(c)->parts[0].title == "Bundled", "only the bundled copy: it is the guide");
         Check(guide::WriteText(data / "guide" / "guide.md", "") && guide::LoadFirst(c) && guide::LoadFirst(c)->parts[0].title == "Bundled", "the player's file is empty: no guide in it, so the bundled one still serves");
         Check(guide::WriteText(data / "guide" / "guide.md", "# Mine\n\nThe player's own.\n") && guide::LoadFirst(c)->parts[0].title == "Mine", "a guide in the data folder wins over the bundled one");
         guide::Locate(data, exe);
         Check(guide::Current() && guide::Current()->parts[0].title == "Mine", "Locate makes the first of them the game's guide");
         fs::remove_all(data);
+        fs::remove_all(bundled / "guide");
         fs::remove_all(res);
         guide::Locate(data, exe);
         Check(!guide::Current(), "Locate with no file: the game has no guide");

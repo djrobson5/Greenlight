@@ -159,7 +159,12 @@ bool HeadingLine(const std::string& raw, int& level, std::string& title) {
     while (at + n < raw.size() && raw[at + n] == '#') n++;
     if (n < 1 || n > 3 || at + n >= raw.size() || raw[at + n] != ' ') return false;
     std::string t = Trim(raw.substr(at + n));
-    while (!t.empty() && t.back() == '#') t.pop_back();  // a closing run of #
+    // a closing run of #, only when a space comes before it (or it is all there is): "Learning C#" keeps its #
+    {
+        size_t end = t.size();
+        while (end > 0 && t[end - 1] == '#') end--;
+        if (end < t.size() && (end == 0 || t[end - 1] == ' ' || t[end - 1] == '\t')) t = Trim(t.substr(0, end));
+    }
     t = Trim(PlainOf(t));
     if (t.empty()) return false;
     level = int(n);
@@ -447,7 +452,12 @@ std::shared_ptr<const Doc> Load(const std::filesystem::path& file) {
 }
 
 std::vector<std::filesystem::path> Candidates(const std::filesystem::path& data_dir, const std::filesystem::path& exe_dir) {
-    return {data_dir / "guide" / "guide.md", exe_dir / "guide" / "guide.md", exe_dir.parent_path() / "Resources" / "guide" / "guide.md"};
+    std::vector<std::filesystem::path> c = {data_dir / "guide" / "guide.md", exe_dir / "guide" / "guide.md"};
+#ifdef __APPLE__
+    // an app's bundled copy (Contents/MacOS is the executable's folder); elsewhere a folder called Resources beside the program's is not ours to read
+    c.push_back(exe_dir.parent_path() / "Resources" / "guide" / "guide.md");
+#endif
+    return c;
 }
 
 std::shared_ptr<const Doc> LoadFirst(const std::vector<std::filesystem::path>& files) {

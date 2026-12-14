@@ -252,6 +252,7 @@ int main(int argc, char** argv) {
     io.IniFilename = nullptr;
     io.DeltaTime = 1.0f / 60.0f;
     io.DisplaySize = ImVec2(1280, 720);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;  // as both of the game's backends say: a dense screen may have more than 65535 vertices in a list
     Check(LoadFonts(io), "the four fonts load into the atlas");
     io.Fonts->AddFontDefault();  // the font the game's other windows would have
     unsigned char* pixels = nullptr;
@@ -341,9 +342,19 @@ int main(int argc, char** argv) {
         bool pad = false;
         bool windows = false;
         bool guide = false;  // the game has the made up guide (tools/checks/fixture/guide.md)
+        bool big_facts = false;  // ... or one whose facts box is far too long for the side panel (made up here)
     };
     const std::shared_ptr<const guide::Doc> made_up = std::make_shared<const guide::Doc>(guide::Parse(guide::ReadText(GUIDE_FIXTURE)));
     Check(made_up->parts.size() == 9, "the made up guide is the one the other checks have: 9 parts");
+    // a guide whose first section has a facts box of 40 long items, and four parts
+    const std::shared_ptr<const guide::Doc> big_facts = [] {
+        std::string t = "# Overgrown\n\n## The Long Level\n\n> **At a glance**\n";
+        for (int i = 1; i <= 40; i++)
+            t += "> - Fact " + std::to_string(i) + ": a made up fact about the level that runs on for long enough to need a second line or even a third one in the panel\n";
+        t += "\n### First\n\nText of the first.\n\n### Second\n\nText of the second.\n\n### Third\n\nText of the third.\n\n### Fourth\n\nText of the fourth.\n";
+        return std::make_shared<const guide::Doc>(guide::Parse(t));
+    }();
+    Check(big_facts->parts.size() == 4 && big_facts->Facts(0) && big_facts->Facts(0)->items.size() == 40, "the made up guide with the oversized facts box: 4 parts, 40 facts");
     // a frame of the menu on its own, for the painter to tell the model how tall the part is (a scene's setup is before its own first frame)
     auto lay = [&](Menu& m) {
         Painter p;
@@ -429,11 +440,12 @@ int main(int argc, char** argv) {
     scenes.push_back({{"guide-4x3", 1024, 768}, [&](Menu& m) { to_guide(m, 3); }, false, false, true});
     scenes.push_back({{"guide-small-window", 640, 360}, [&](Menu& m) { to_guide(m, 3); }, true, false, true});
     scenes.push_back({{"guide-windows"}, [&](Menu& m) { to_guide(m, 3); }, false, true, true});
+    scenes.push_back({{"guide-big-facts"}, [&](Menu& m) { to_guide(m, 2); }, false, false, true, true});
 
     for (Scene& sc : scenes) {
         Rig rig;
         rig.windows = sc.windows;
-        rig.guide = sc.guide ? made_up : nullptr;
+        rig.guide = sc.big_facts ? big_facts : sc.guide ? made_up : nullptr;
         guide::SetCurrent(rig.guide);  // (the setting of the text size is listed while there is a guide)
         app::Get().guide_text_size = 1;
         Painter painter;
@@ -483,9 +495,9 @@ int main(int argc, char** argv) {
         } else if (on_guide) {
             const GuideSideView side = m.GuideSide();
             const bool contents = m.GuideContents();
-            Check(tabs == int(m.Pages().size()) && rows == (contents ? std::min(kGuideRows, m.GuideRowCount()) : 0) && parts == int(side.parts.size()) && sounds <= 1 && slots == 0 &&
+            Check(tabs == int(m.Pages().size()) && rows == (contents ? std::min(kGuideRows, m.GuideRowCount()) : 0) && parts >= std::min(3, int(side.parts.size())) && parts <= int(side.parts.size()) && sounds <= 1 && slots == 0 &&
                       screens == (contents ? 0 : int(m.MoreAbove()) + int(m.MoreBelow())) && more == (contents ? int(m.MoreAbove()) + int(m.MoreBelow()) : 0),
-                  sc.shot.name + ": a tab for each page, " + std::to_string(rows) + " rows, a hit for each of " + std::to_string(parts) + " parts, a MORE mark for each way there is more (" +
+                  sc.shot.name + ": a tab for each page, " + std::to_string(rows) + " rows, a hit for each of " + std::to_string(parts) + " parts shown, a MORE mark for each way there is more (" +
                       std::to_string(screens + more) + ")");
             // the text: bright in the window, the crumb over it in the accent, nothing past the panel (a line of text may not reach the gap between the panels)
             const Rect view{int(ox + 137 * s), int(oy + 215 * s), int(614 * s), int(352 * s)};
@@ -493,6 +505,16 @@ int main(int argc, char** argv) {
             const Rect gap{int(ox + 780 * s), int(oy + 160 * s), int(24 * s), int(420 * s)};
             Check(Brightest(r.img, view) > 0.7f && Count(r.img, crumb, 166 / 255.0f, 239 / 255.0f, 92 / 255.0f, 0.12f) > int(20 * s) && Brightest(r.img, gap) < 0.25f,
                   sc.shot.name + ": bright text in the window, the crumb in the accent, nothing in the gap between the panels");
+            if (sc.big_facts) {
+                // the parts list keeps its rows inside the side panel, above its foot (the foot's rule is at about y 551), however long the facts box
+                bool inside = parts >= 3, current = false;
+                for (const Painter::Hit& h : r.hits)
+                    if (h.click.kind == Click::GuidePart) {
+                        inside = inside && h.a.y >= oy + 300 * s && h.b.y <= oy + 551 * s && h.b.x <= ox + 1168 * s;
+                        current = current || h.click.a == m.GuidePart();
+                    }
+                Check(inside && current, sc.shot.name + ": 40 long facts: at least three of the four parts keep their rows (the one being read among them), inside the side panel above its foot (" + std::to_string(parts) + " rows)");
+            }
             if (!contents) {
                 const GuideReaderView rv = m.GuideReader();
                 // bold words are in the accent: the part with them in it, whatever its size

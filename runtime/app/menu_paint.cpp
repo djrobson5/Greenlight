@@ -777,38 +777,73 @@ void PaintGuideSide(const Look& g, const Menu& m, float ix, float iw, float top,
     const GuideSideView v = m.GuideSide();
     float cy = top;
     ImDrawList* dl = g.Dl();
+    // the parts list keeps room for at least three rows (all of them if fewer); the facts box gets what is left, and one that is longer is cut with an ellipsis
+    const int total = int(v.parts.size());
+    const float pitch = 32, row_h = 28, lh = 14 * 1.4f;
+    const float reserve = 1 + 12 + float(std::max(1, std::min(total, 3))) * pitch - 4 + 8;
+    const float limit = bottom - reserve;
     if (v.facts) {
         if (!v.facts->title.empty()) {
             g.Text(g.Exo6(), 11, ix, cy, g.Fit(g.Exo6(), 11, guide::Upper(v.facts->title), iw, 3), kMuted, 1, 3);
             cy += 11 * kExoLine + 6;
         }
-        for (const guide::Block& item : v.facts->items) {
+        // each item as its lines: "Play as: Wren, Tobias" (a short name, a colon, the rest) in two columns as the mock has them, else a plain or bulleted line
+        struct Item {
+            std::string key;
+            std::vector<std::string> lines;
+            float x = 0;
+            bool bullet = false;
+        };
+        std::vector<Item> items;
+        for (const guide::Block& block : v.facts->items) {
             std::string plain;
-            for (const guide::Span& s : item.spans) plain += s.text;
-            // "Play as: Wren, Tobias": a short name, a colon, the rest: two columns as the mock has them
+            for (const guide::Span& sp : block.spans) plain += sp.text;
+            Item it;
             const size_t colon = plain.find(": ");
-            const bool two = colon != std::string::npos && colon <= 14;
-            const float kw = 84, lh = 14 * 1.4f;
-            if (two) {
-                const std::vector<std::string> lines = g.Wrap(g.Exo4(), 14, plain.substr(colon + 2), iw - kw - 10);
-                g.Text(g.Exo4(), 14, ix, cy + (lh - 14 * kExoLine) * 0.5f, guide::Upper(plain.substr(0, colon)), kMuted, 1, 1);
-                for (size_t i = 0; i < lines.size(); i++) g.Text(g.Exo4(), 14, ix + kw + 10, cy + lh * float(i) + (lh - 14 * kExoLine) * 0.5f, lines[i], kBody, 1);
-                cy += lh * float(std::max<size_t>(1, lines.size())) + 4;
+            const float kw = 84;
+            if (colon != std::string::npos && colon <= 14) {
+                it.key = guide::Upper(plain.substr(0, colon));
+                it.x = kw + 10;
+                it.lines = g.Wrap(g.Exo4(), 14, plain.substr(colon + 2), iw - kw - 10);
             } else {
-                const bool bullet = item.kind == guide::Block::Kind::Bullet;
-                const std::vector<std::string> lines = g.Wrap(g.Exo4(), 14, plain, iw - (bullet ? 14.0f : 0.0f));
-                if (bullet) g.Text(g.Exo4(), 14, ix, cy + (lh - 14 * kExoLine) * 0.5f, "\xE2\x80\xA2", kLime, 1);
-                for (size_t i = 0; i < lines.size(); i++) g.Text(g.Exo4(), 14, ix + (bullet ? 14.0f : 0.0f), cy + lh * float(i) + (lh - 14 * kExoLine) * 0.5f, lines[i], kBody, 1);
-                cy += lh * float(std::max<size_t>(1, lines.size())) + 4;
+                it.bullet = block.kind == guide::Block::Kind::Bullet;
+                it.x = it.bullet ? 14.0f : 0.0f;
+                it.lines = g.Wrap(g.Exo4(), 14, plain, iw - it.x);
+            }
+            if (it.lines.empty()) it.lines.push_back("");
+            items.push_back(std::move(it));
+        }
+        float need = 0;
+        for (const Item& it : items) need += lh * float(it.lines.size()) + 4;
+        const bool cut = cy + need > limit;
+        const float budget = cut ? limit - lh : limit;  // (a cut box keeps a line for its ellipsis)
+        bool stopped = false;
+        for (const Item& it : items) {
+            const int room = int((budget - cy) / lh);
+            const int shown = std::min(int(it.lines.size()), std::max(0, room));
+            if (shown <= 0) {
+                stopped = true;
+                break;
+            }
+            if (!it.key.empty()) g.Text(g.Exo4(), 14, ix, cy + (lh - 14 * kExoLine) * 0.5f, it.key, kMuted, 1, 1);
+            if (it.bullet) g.Text(g.Exo4(), 14, ix, cy + (lh - 14 * kExoLine) * 0.5f, "\xE2\x80\xA2", kLime, 1);
+            for (int k = 0; k < shown; k++) g.Text(g.Exo4(), 14, ix + it.x, cy + lh * float(k) + (lh - 14 * kExoLine) * 0.5f, it.lines[size_t(k)], kBody, 1);
+            cy += lh * float(shown) + (shown == int(it.lines.size()) ? 4.0f : 0.0f);
+            if (shown < int(it.lines.size())) {
+                stopped = true;
+                break;
             }
         }
+        if (cut && stopped) {
+            g.Text(g.Exo4(), 14, ix + 4, cy + (lh - 14 * kExoLine) * 0.5f, "\xE2\x80\xA6", kMuted, 1);
+            cy += lh + 4;
+        }
+        cy = std::min(cy, limit);
         cy += 8;
     }
     // the line, and the parts of the section: the one being read marked; a press reads it
     g.FillH(ix, cy, iw, 1, Same(0), kLime, 0.4f, kLime, 0.0f);
     cy += 1 + 12;
-    const float pitch = 32, row_h = 28;
-    const int total = int(v.parts.size());
     int fit = std::max(1, int((bottom - cy + 4) / pitch)), first = 0;
     int mark = 0;
     for (int i = 0; i < total; i++)
