@@ -261,6 +261,7 @@ private:
         bool res_new = false;  // the plain image holds writes the twin lacks
     };
     Target* EnsureTarget(const Surface& s, bool depth);
+    uint64_t SizedTargetKey(uint32_t data, bool depth, uint32_t gw, uint32_t gh) const;
     Target* FindTarget(const Surface& s, bool depth);
     void DestroyTarget(Target& t);
     // anti-aliasing ([graphics] anti_aliasing). The notes are at WantMs. Draws, clears and the passes that change the picture go to a target's
@@ -489,7 +490,7 @@ private:
 
     VkPhysicalDeviceMemoryProperties mem_props_{};
     VkFormat depth_fmt_ = VK_FORMAT_D24_UNORM_S8_UINT;
-    std::unordered_map<uint64_t, Target> targets_;  // by console address << 1 | depth
+    std::unordered_map<uint64_t, Target> targets_;  // by SizedTargetKey: console address << 1 | depth, and for some surfaces their size
     Target* render_rt_ = nullptr;  // what the open dynamic rendering draws into
     Target* render_ds_ = nullptr;
     bool rendering_ = false;
@@ -562,6 +563,10 @@ VkFormat PackVkFormat(pack::Format f) {
 }
 
 uint64_t TargetKey(uint32_t data, bool depth) { return uint64_t(data) << 1 | (depth ? 1 : 0); }
+
+// a sized surface's console size, above the address bits (as d3d12.cpp)
+constexpr int kKeyWidthShift = 34;
+constexpr int kKeyHeightShift = 48;
 
 // a surface hashed whole up to 64 KB, a bigger one as 64 evenly spaced samples of 64 bytes
 uint64_t MemSig(uint32_t data, uint32_t total) {
@@ -1092,11 +1097,22 @@ void VkBackend::DestroyTarget(Target& t) {
     t = Target{};
 }
 
+// A depth surface that is not the screen's size is a target of its own at each size, as in d3d12.cpp: Sudeki lays four 512 x 512 shadow
+// maps on the memory of its 1024 x 1024 one, so the first of them has the big map's address. So is a colour surface with no memory: those
+// shadow passes bind one (data 0, colour writes off) at the size of the depth map in use. Under one key the sizes took turns, each change
+// a wait for the GPU and a new image, four times a frame in the scenes that use both maps.
+uint64_t VkBackend::SizedTargetKey(uint32_t data, bool depth, uint32_t gw, uint32_t gh) const {
+    uint64_t key = TargetKey(data, depth);
+    bool sized = depth ? (gw != guest_w_ || gh != guest_h_) : data == mem::VirtualFromPhysical(0);
+    if (!sized) return key;
+    return key | uint64_t(gw) << kKeyWidthShift | uint64_t(gh) << kKeyHeightShift;
+}
+
 VkBackend::Target* VkBackend::FindTarget(const Surface& s, bool depth) {
     if (!s.header) return nullptr;
     uint32_t gw, gh;
     SurfaceSize(s, gw, gh);
-    auto it = targets_.find(TargetKey(mem::VirtualFromPhysical(s.data), depth));
+    auto it = targets_.find(SizedTargetKey(mem::VirtualFromPhysical(s.data), depth, gw, gh));
     if (it == targets_.end() || it->second.gw != gw || it->second.gh != gh) return nullptr;
     return &it->second;
 }
@@ -1106,11 +1122,13 @@ VkBackend::Target* VkBackend::EnsureTarget(const Surface& s, bool depth) {
     if (!s.header || lost_) return nullptr;
     uint32_t gw, gh;
     SurfaceSize(s, gw, gh);
-    uint64_t key = TargetKey(mem::VirtualFromPhysical(s.data), depth);
+    uint64_t key = SizedTargetKey(mem::VirtualFromPhysical(s.data), depth, gw, gh);
     auto it = targets_.find(key);
     if (it != targets_.end()) {
         if (it->second.gw == gw && it->second.gh == gh) return &it->second;
         // the GPU may still read the old one: finish what is recorded first
+        LOG_FIRST(16, "vulkan: %s target %08X made again: %ux%u, was %ux%u", depth ? "depth" : "colour", mem::VirtualFromPhysical(s.data),
+                  gw, gh, it->second.gw, it->second.gh);
         Submit(true);
         DestroyTarget(it->second);
         targets_.erase(it);
@@ -2185,7 +2203,7 @@ void VkBackend::BindTexture(const State& s, int i, Target* rt, Target* ds, Stage
     info.rect = d.linear;
     sb.width = sb.bound_w = d.width;
     sb.height = sb.bound_h = d.height;
-    auto tit = targets_.find(TargetKey(d.data, fi.depth));
+    auto tit = targets_.find(SizedTargetKey(d.data, fi.depth, d.width, d.height));
     if (tit != targets_.end() && tit->second.gw == d.width && tit->second.gh == d.height && !d.cube && d.depth == 1 &&
         !fi.compressed) {
         Target& t = tit->second;
