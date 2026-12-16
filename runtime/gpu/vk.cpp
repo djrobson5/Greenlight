@@ -66,6 +66,7 @@ namespace {
 using namespace gpu::vk;
 
 constexpr uint32_t kFrames = 2;  // frames in flight
+constexpr uint32_t kUploadRings = 2;  // upload rings a frame in flight may have (VkBackend::NextRing)
 
 // perf (gpu/perf.h): Direct3D 12's counters, filled where the work is the same so the two logs read line by line, and
 // what only Vulkan does. The counts are always kept; the clocks are PerfScope's (one pair of reads per event) except
@@ -84,6 +85,7 @@ struct VkPerf : Perf {
     uint64_t set_allocs = 0, set_writes = 0, set_binds = 0, dyn_cmds = 0, geo_binds = 0;
     uint64_t barriers = 0, copies = 0, render_begins = 0, render_ends = 0;
     uint64_t mem_allocs = 0, buf_creates = 0, img_creates = 0, ring_calls = 0;
+    uint64_t ring_seconds = 0;  // frames' uploads that went on in a second ring (NextRing)
     // the reuse (vk_reuse.h): how each draw went, and what was skipped
     uint64_t why[size_t(vkreuse::Why::kCount)] = {};     // the repeat path taken, or why not (the first reason)
     uint64_t set_last = 0, set_frame = 0;                 // a descriptor set the draw before's, or from the frame's cache
@@ -221,6 +223,10 @@ private:
     void Destroy();
     bool PickDepthFormat();
     bool CreateDrawResources();
+    struct Frame;
+    const char* MakeRing(Frame& f, uint32_t i, VkResult& r);
+    void DestroyRing(Frame& f, uint32_t i);
+    bool NextRing();
 
     // an image with its own memory and one view
     struct Image {
@@ -472,16 +478,30 @@ private:
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkFence done = VK_NULL_HANDLE;
         VkSemaphore acquired = VK_NULL_HANDLE;
-        VkBuffer upload = VK_NULL_HANDLE;  // Upload's ring
-        VkDeviceMemory upload_mem = VK_NULL_HANDLE;
+        // Upload's ring. upload, upload_cpu and used are the one in use: rings[0], made at the start, or a second one, made when a frame
+        // fills the first (NextRing) and destroyed when no frame of this slot has needed it for kRingIdleFrames
+        VkBuffer upload = VK_NULL_HANDLE;
         uint8_t* upload_cpu = nullptr;
         VkDeviceSize used = 0;
+        VkBuffer rings[kUploadRings] = {};
+        VkDeviceMemory ring_mem[kUploadRings] = {};
+        uint8_t* ring_cpu[kUploadRings] = {};
+        uint32_t ring = 0;       // which of them is in use
+        uint32_t ring_idle = 0;  // uses of this slot since the second ring was last needed
         VkDescriptorPool sets = VK_NULL_HANDLE;
         vkreuse::SetCache<VkDescriptorSet> set_cache;  // the draws' sets of this command buffer, by what they hold (cleared with the pool)
         std::vector<Image> garbage;  // destroyed when the slot comes round again
     };
     static constexpr VkDeviceSize kUploadSize = 64ull << 20;
     static constexpr VkDeviceSize kUploadReserve = 16ull << 20;
+    static constexpr uint32_t kRingIdleFrames = 600;
+    // how full the first ring is when a draw moves on to the next. XBE_VK_RING_MARK_MB=<n> lowers it, to try the second ring in every
+    // scene (a draw that reads the wrong ring's constants or vertices shows at once)
+    VkDeviceSize first_mark_ = [] {
+        const char* e = std::getenv("XBE_VK_RING_MARK_MB");
+        VkDeviceSize mb = e ? std::strtoull(e, nullptr, 10) : 0;
+        return mb && (mb << 20) < kUploadSize - kUploadReserve ? mb << 20 : kUploadSize - kUploadReserve;
+    }();
     static constexpr uint32_t kSetsPerFrame = 8192;
     Frame frames_[kFrames];
     uint32_t frame_ = 0;
@@ -1041,12 +1061,11 @@ void VkBackend::Destroy() {
             for (Image& im : f.garbage) DestroyImage(im);
             f.garbage.clear();
             if (f.sets) vkDestroyDescriptorPool(device_, f.sets, nullptr);
-            if (f.upload) vkDestroyBuffer(device_, f.upload, nullptr);
-            if (f.upload_mem) vkFreeMemory(device_, f.upload_mem, nullptr);  // unmapped with it
+            for (uint32_t i = 0; i < kUploadRings; i++) DestroyRing(f, i);
             f.sets = VK_NULL_HANDLE;
             f.upload = VK_NULL_HANDLE;
-            f.upload_mem = VK_NULL_HANDLE;
             f.upload_cpu = nullptr;
+            f.ring = 0;
         }
         for (auto& [key, t] : targets_) DestroyTarget(t);
         targets_.clear();
@@ -1250,6 +1269,17 @@ VkCommandBuffer VkBackend::Cmd() {
     // the slot's last use is done: its ring, descriptor sets and retired images are free again
     f.used = 0;
     if (f.sets) vkResetDescriptorPool(device_, f.sets, 0);
+    // back to the first ring. A second one that this slot has not needed for a while is given back (nothing reads it now: the GPU is
+    // done with the slot and the sets that named it went with the pool)
+    if (f.ring) {
+        f.ring_idle = 0;
+    } else if (f.rings[1] && ++f.ring_idle > kRingIdleFrames) {
+        DestroyRing(f, 1);
+        LOGR("vulkan: the second upload ring of a frame slot given back (not needed for %u frames)", kRingIdleFrames);
+    }
+    f.ring = 0;
+    f.upload = f.rings[0];
+    f.upload_cpu = f.ring_cpu[0];
     for (Image& im : f.garbage) DestroyImage(im);
     f.garbage.clear();
     double reset = PerfMs(perf_reset);
@@ -1940,30 +1970,89 @@ constexpr float kDepth24Max = 16777215.0f;
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
 
 
-// Upload's ring: a draw's constants, vertices, indices and texture levels, host visible, one per frame in flight
+// Upload's ring: a draw's constants, vertices, indices and texture levels, host visible. Returns what failed (r: with which result,
+// VK_SUCCESS when it was no call), or null; nothing of a ring that failed is left
+const char* VkBackend::MakeRing(Frame& f, uint32_t i, VkResult& r) {
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = kUploadSize;
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+               VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    const char* failed = nullptr;
+    r = vkCreateBuffer(device_, &bi, nullptr, &f.rings[i]);
+    if (r != VK_SUCCESS) {
+        f.rings[i] = VK_NULL_HANDLE;
+        return "vkCreateBuffer (upload ring)";
+    }
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(device_, f.rings[i], &req);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = req.size;
+    void* p = nullptr;
+    if (!FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, ai.memoryTypeIndex)) {
+        failed = "no host visible memory for the upload ring";
+    } else if ((r = vkAllocateMemory(device_, &ai, nullptr, &f.ring_mem[i])) != VK_SUCCESS) {
+        f.ring_mem[i] = VK_NULL_HANDLE;
+        failed = "vkAllocateMemory (upload ring)";
+    } else if ((r = vkBindBufferMemory(device_, f.rings[i], f.ring_mem[i], 0)) != VK_SUCCESS) {
+        failed = "vkBindBufferMemory (upload ring)";
+    } else if ((r = vkMapMemory(device_, f.ring_mem[i], 0, VK_WHOLE_SIZE, 0, &p)) != VK_SUCCESS) {
+        failed = "vkMapMemory (upload ring)";
+    }
+    if (failed) {
+        DestroyRing(f, i);
+        return failed;
+    }
+    f.ring_cpu[i] = static_cast<uint8_t*>(p);
+    return nullptr;
+}
+
+void VkBackend::DestroyRing(Frame& f, uint32_t i) {
+    if (f.rings[i]) vkDestroyBuffer(device_, f.rings[i], nullptr);
+    if (f.ring_mem[i]) vkFreeMemory(device_, f.ring_mem[i], nullptr);  // unmapped with it
+    f.rings[i] = VK_NULL_HANDLE;
+    f.ring_mem[i] = VK_NULL_HANDLE;
+    f.ring_cpu[i] = nullptr;
+}
+
+// The frame's ring is full: its uploads go on in a second one, made here the first time. What the commands recorded so far read
+// stays where it is, in the first, so nothing is submitted and nothing waits for the GPU (a bigger ring would do the same for every
+// game and scene; this one costs its memory only where a frame uploads more than one ring holds). What was remembered of the old
+// ring is forgotten as for a new command buffer: the constants' places are in it and the frame's sets name it. False when there is
+// no further ring (the frame filled them all, or the memory was refused): the caller submits and waits, as before.
+bool VkBackend::NextRing() {
+    Frame& f = frames_[frame_];
+    const uint32_t next = f.ring + 1;
+    if (next >= kUploadRings) return false;
+    if (!f.rings[next]) {
+        VkResult r = VK_SUCCESS;
+        if (const char* failed = MakeRing(f, next, r)) {
+            LOG_FIRST(4, "vulkan: no second upload ring: %s (%s)", failed, ResultName(r));
+            return false;
+        }
+        LOGR("vulkan: a second upload ring made for a frame slot (%llu MB)", (unsigned long long)(kUploadSize >> 20));
+    }
+    f.ring = next;
+    f.upload = f.rings[next];
+    f.upload_cpu = f.ring_cpu[next];
+    f.used = 0;
+    f.ring_idle = 0;
+    rec_++;
+    f.set_cache.Clear();
+    vsc_cache_.Forget();
+    dc_cache_.Forget();
+    Recorded();
+    g_perf.ring_seconds++;
+    return true;
+}
+
 bool VkBackend::CreateDrawResources() {
     for (Frame& f : frames_) {
-        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = kUploadSize;
-        bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
-                   VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-        bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        VkResult r = vkCreateBuffer(device_, &bi, nullptr, &f.upload);
-        if (r != VK_SUCCESS) return Fail("vkCreateBuffer (upload ring)", r);
-        VkMemoryRequirements req{};
-        vkGetBufferMemoryRequirements(device_, f.upload, &req);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize = req.size;
-        if (!FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                        ai.memoryTypeIndex))
-            return Fail("no host visible memory for the upload ring");
-        r = vkAllocateMemory(device_, &ai, nullptr, &f.upload_mem);
-        if (r != VK_SUCCESS) return Fail("vkAllocateMemory (upload ring)", r);
-        vkBindBufferMemory(device_, f.upload, f.upload_mem, 0);
-        void* p = nullptr;
-        r = vkMapMemory(device_, f.upload_mem, 0, VK_WHOLE_SIZE, 0, &p);
-        if (r != VK_SUCCESS) return Fail("vkMapMemory (upload ring)", r);
-        f.upload_cpu = static_cast<uint8_t*>(p);
+        VkResult r = VK_SUCCESS;
+        if (const char* failed = MakeRing(f, 0, r)) return r == VK_SUCCESS ? Fail(failed) : Fail(failed, r);
+        f.ring = 0;
+        f.upload = f.rings[0];
+        f.upload_cpu = f.ring_cpu[0];
 
         // the draws' sets take the dynamic type, the passes' (RunPass) the plain one
         VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSetsPerFrame * 2},
@@ -2149,8 +2238,8 @@ void VkBackend::Barrier(VkImage image, const VkImageSubresourceRange& range, VkI
     g_perf.v_barrier += PerfMs(perf_barrier);
 }
 
-// size bytes in this frame's upload ring; may_flush: when it is full, the recorded work is finished first and the ring
-// starts over (only safe before anything of the current draw sits in the ring)
+// size bytes in this frame's upload ring; may_flush: when it is full, the uploads go on in the frame's next ring, or with none
+// left the recorded work is finished first and the ring starts over (only safe before anything of the current draw sits in the ring)
 bool VkBackend::Upload(VkDeviceSize size, VkDeviceSize align, bool may_flush, VkDeviceSize& off, uint8_t*& cpu) {
     if (!Cmd()) return false;
     g_perf.ring_calls++;
@@ -2158,10 +2247,12 @@ bool VkBackend::Upload(VkDeviceSize size, VkDeviceSize align, bool may_flush, Vk
     VkDeviceSize at = (frames_[frame_].used + align - 1) & ~(align - 1);
     if (at + size > kUploadSize) {
         if (!may_flush || size > kUploadSize) return false;
-        PerfScope perf_flush{g_perf.flush};
-        g_perf.flushes++;
-        Submit(true);
-        if (!Cmd()) return false;
+        if (!NextRing()) {
+            PerfScope perf_flush{g_perf.flush};
+            g_perf.flushes++;
+            Submit(true);
+            if (!Cmd()) return false;
+        }
         at = 0;
     }
     Frame& f = frames_[frame_];
@@ -2767,10 +2858,10 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     const bool line_quads = LinesToQuads(a);
     const bool points = a.topology == Topology::Points;
     if (points) LOG_FIRST(1, "vulkan: a point draw, size %g", Bits(s.rs[kRsPointSize]));
-    // room for the draw's constants and vertices: a full ring is finished and started over first. The command buffer is begun here, so
+    // room for the draw's constants and vertices: a full ring gives way to the frame's next, or is finished and started over first. The command buffer is begun here, so
     // that the ring, the pool and what was remembered of them (the sets, the constants) are this frame's from here on
     if (!Cmd()) return;
-    if (frames_[frame_].used > kUploadSize - kUploadReserve) {
+    if (frames_[frame_].used > (frames_[frame_].ring ? kUploadSize - kUploadReserve : first_mark_) && !NextRing()) {
         PerfScope perf_flush{g_perf.flush};
         g_perf.flushes++;
         Submit(true);
@@ -4446,11 +4537,11 @@ void VkBackend::LogFrame() {
                 LOGR("perf: vulkan per frame: %.0f pipeline lookups (%.1f made), %.0f pipeline binds (%.0f changed, %.0f left "
                      "out), %.0f descriptor sets (%.0f writes), %.0f set binds (%.0f left out), %.0f state and %.0f geometry "
                      "commands | %.1f barriers, %.1f copies and clears, %.1f render begins %.1f ends | %.1f memory "
-                     "allocations (%.1f images, %.1f buffers) | %.0f ring uploads %.1f MB, %u frames in flight",
+                     "allocations (%.1f images, %.1f buffers) | %.0f ring uploads %.1f MB, %.1f second rings, %u frames in flight",
                      p.pipe_lookups / n, p.psos / n, p.pipe_binds / n, p.pipe_changes / n, p.pipe_bind_skips / n,
                      p.set_allocs / n, p.set_writes / n, p.set_binds / n, p.set_bind_skips / n, p.dyn_cmds / n, p.geo_binds / n, p.barriers / n, p.copies / n, p.render_begins / n,
                      p.render_ends / n, p.mem_allocs / n, p.img_creates / n, p.buf_creates / n, p.ring_calls / n,
-                     p.upload / n / 1048576.0, kFrames);
+                     p.upload / n / 1048576.0, p.ring_seconds / n, kFrames);
             });
     } else {
         FrameHitch(g_perf, [](const VkPerf& p, const VkPerf& before) {
