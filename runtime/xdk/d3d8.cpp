@@ -20,6 +20,7 @@
 #include "app/app.h"
 #include "core/diag.h"
 #include "gpu/backend.h"
+#include "gpu/perf.h"
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
@@ -785,6 +786,7 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     // the in-game menu or a pause in the background: the game waits here, its last picture shown again with the
     // menu over it, until it may go on
     if (app::Paused() && g_backend) app::Hold([&] { g_backend->Present(SurfaceOf(g_buffers[1])); });
+    gpu::PaceGameFrame();
     if (g_title_surfaces) {
         // surfaces the title supplied (present params +0x34): the title tracks which one is the back buffer itself
         // (The Two Towers flips an index at each Swap and picks its surface by it), so the surfaces rotate, not their
