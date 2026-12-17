@@ -415,6 +415,7 @@ void VerticalBlank(X86Context& ctx) {
 gpu::State& State() { return g_state; }
 
 void WaitVBlank(int max_ms) {
+    kernel::OffTurn off;
     std::unique_lock<std::mutex> l(g_blank_mutex);
     uint64_t seen = g_blank_seq;
     g_blank_cv.wait_for(l, std::chrono::milliseconds(max_ms), [&] { return g_blank_seq != seen; });
@@ -668,6 +669,7 @@ HLE_STDCALL(D3D_MakeRequestedSpace, 2) {
 }
 
 HLE_STDCALL(D3DDevice_BlockUntilVerticalBlank, 0) {
+    kernel::OffTurn off;
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
     return 0;
 }
